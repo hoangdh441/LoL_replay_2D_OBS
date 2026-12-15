@@ -8,6 +8,13 @@ struct RawMovement {
     float z;
 };
 
+struct DeathEvent {
+    float deathTime;
+    float respawnTime;
+    float x;
+    float z;
+};
+
 struct ChampionMeta {
     int id = 0;                 // 1..10
     int team = 100;             // 100 (Blue) hoặc 200 (Red)
