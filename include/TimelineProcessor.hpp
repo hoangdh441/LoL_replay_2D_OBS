@@ -22,6 +22,9 @@ public:
     // Xử lý và nội suy toàn bộ trận đấu về chuẩn 1 FPS
     void build1FPSTimeline();
 
+    // Xuất toàn bộ timeline 1 FPS của 10 người chơi ra JSON cho Minimap 2D viewer
+    bool export1FPSToJson(const std::string& outputJsonPath) const;
+
     // Getters phục vụ cho Module GUI (OpenCV trên máy mạnh sau này)
     int getDuration() const { return matchDuration; }
     const std::array<ChampionMeta, 10>& getChampions() const { return champions; }

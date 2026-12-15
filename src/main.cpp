@@ -1,9 +1,13 @@
 #include <iostream>
+#include <string>
 #include "TimelineProcessor.hpp"
 
-int main() {
+int main(int argc, char* argv[]) {
+    std::string inputPath = (argc >= 2) ? argv[1] : "data/sample_raw.json";
+    std::string outputPath = (argc >= 3) ? argv[2] : "output/timeline_1fps.json";
+
     TimelineProcessor processor;
-    if (!processor.loadFromJson("data/sample_raw.json")) {
+    if (!processor.loadFromJson(inputPath)) {
         return -1;
     }
 
@@ -19,6 +23,11 @@ int main() {
         std::cout << "Giay " << frame.second << "s -> ("
                   << frame.players[0].x << ", " << frame.players[0].z << ")\n";
     }
+
+    if (!processor.export1FPSToJson(outputPath)) {
+        return -1;
+    }
+    std::cout << "Da xuat timeline 1 FPS cua 10 nguoi choi ra: " << outputPath << "\n";
 
     return 0;
 }

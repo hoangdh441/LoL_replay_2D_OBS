@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoL Replay 2D Minimap Viewer (1 FPS)</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --blue: #38bdf8;
+      --red: #f87171;
+      --accent: #eab308;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 20px;
+    }
+    .app {
+      max-width: 980px;
+      width: 100%;
+      display: grid;
+      grid-template-columns: 600px 1fr;
+      gap: 20px;
+    }
+    @media (max-width: 960px) {
+      .app { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    canvas {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 8px;
+      border: 1px solid #374151;
+      background: #0f172a;
+      display: block;
+    }
+    .controls {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button, select {
+      background: #1f2937;
+      color: var(--text);
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    button:hover { background: #374151; }
+    input[type="range"] { flex: 1; }
+    .time {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      color: var(--accent);
+      min-width: 72px;
+    }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    label.file-btn {
+      display: inline-block;
+      background: #1e293b;
+      border: 1px dashed #475569;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      cursor: pointer;
+      width: 100%;
+      text-align: center;
+      margin-bottom: 8px;
+    }
+    label.file-btn input { display: none; }
+    .player-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      margin-top: 10px;
+    }
+    .player-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #0f172a;
+      border-left: 3px solid transparent;
+    }
+    .player-item.blue { border-left-color: var(--blue); }
+    .player-item.red { border-left-color: var(--red); }
+    .coords { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+    .status { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="card">
+      <canvas id="minimap" width="600" height="600"></canvas>
+      <div class="controls">
+        <div class="row">
+          <button id="playBtn">Play</button>
+          <select id="speedSelect">
+            <option value="1">1x (1 FPS)</option>
+            <option value="2">2x</option>
+            <option value="5">5x</option>
+            <option value="10">10x</option>
+          </select>
+          <input id="seekSlider" type="range" min="0" max="0" value="0" />
+          <span class="time" id="timeLabel">00:00</span>
+        </div>
+        <div class="row">
+          <label style="font-size: 13px; color: var(--muted);">
+            <input type="checkbox" id="trailToggle" checked /> Hien thi quy dao (Trail)
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Du lieu & Danh sach 10 nguoi choi</h2>
+      <label class="file-btn">
+        Chon file timeline_1fps.json
+        <input type="file" id="jsonInput" accept=".json" />
+      </label>
+      <label class="file-btn">
+        Chon anh nen Minimap (tuy chon)
+        <input type="file" id="bgInput" accept="image/*" />
+      </label>
+      <div class="status" id="statusText">Dang thu tai ../output/timeline_1fps.json...</div>
+      <div class="player-list" id="playerList"></div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("minimap");
+    const ctx = canvas.getContext("2d");
+    const playBtn = document.getElementById("playBtn");
+    const speedSelect = document.getElementById("speedSelect");
+    const seekSlider = document.getElementById("seekSlider");
+    const timeLabel = document.getElementById("timeLabel");
+    const trailToggle = document.getElementById("trailToggle");
+    const jsonInput = document.getElementById("jsonInput");
+    const bgInput = document.getElementById("bgInput");
+    const statusText = document.getElementById("statusText");
+    const playerList = document.getElementById("playerList");
+
+    let timelineData = null;
+    let bgImage = null;
+    let currentIndex = 0;
+    let timer = null;
+
+    function formatTime(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, "0");
+      const s = String(sec % 60).padStart(2, "0");
+      return `${m}:${s}`;
+    }
+
+    function worldToCanvas(x, z) {
+      const bounds = timelineData?.mapBounds || { min: 0, max: 14820 };
+      const span = bounds.max - bounds.min || 14820;
+      const nx = Math.max(0, Math.min(1, (x - bounds.min) / span));
+      const nz = Math.max(0, Math.min(1, (z - bounds.min) / span));
+      return {
+        px: nx * canvas.width,
+        py: (1 - nz) * canvas.height
+      };
+    }
+
+    function drawDefaultMap() {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, w, h);
+
+      // Grid
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 10; i++) {
+        const p = (w / 10) * i;
+        ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, h); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(w, p); ctx.stroke();
+      }
+
+      // River (diagonal top-left to bottom-right)
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.16)";
+      ctx.lineWidth = 36;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(w, h);
+      ctx.stroke();
+
+      // Lanes (Top, Mid, Bot)
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(30, h - 30);
+      ctx.lineTo(30, 30);
+      ctx.lineTo(w - 30, 30);
+      ctx.moveTo(30, h - 30);
+      ctx.lineTo(w - 30, 30);
+      ctx.moveTo(30, h - 30);
+      ctx.lineTo(w - 30, h - 30);
+      ctx.lineTo(w - 30, 30);
+      ctx.stroke();
+
+      // Blue & Red Nexus
+      ctx.fillStyle = "rgba(56, 189, 248, 0.35)";
+      ctx.beginPath(); ctx.arc(36, h - 36, 22, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(248, 113, 113, 0.35)";
+      ctx.beginPath(); ctx.arc(w - 36, 36, 22, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function render() {
+      if (bgImage) {
+        ctx.drawImage(bgImage, 0, 0, canvas.width, canvas.height);
+      } else {
+        drawDefaultMap();
+      }
+
+      if (!timelineData || !timelineData.frames?.length) return;
+
+      const frame = timelineData.frames[currentIndex];
+      const participants = timelineData.participants || [];
+      timeLabel.textContent = formatTime(frame.second);
+      seekSlider.value = currentIndex;
+
+      // Trails
+      if (trailToggle.checked && currentIndex > 0) {
+        const startIdx = Math.max(0, currentIndex - 15);
+        for (let i = 0; i < 10; i++) {
+          const meta = participants[i] || { team: i < 5 ? 100 : 200 };
+          ctx.strokeStyle = meta.team === 100 ? "rgba(56, 189, 248, 0.45)" : "rgba(248, 113, 113, 0.45)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let f = startIdx; f <= currentIndex; f++) {
+            const p = timelineData.frames[f].players[i];
+            const { px, py } = worldToCanvas(p.x, p.z);
+            if (f === startIdx) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+      }
+
+      // Players
+      playerList.innerHTML = "";
+      frame.players.forEach((p, idx) => {
+        const meta = participants[idx] || { id: idx + 1, team: idx < 5 ? 100 : 200, champion: "Unknown" };
+        const isBlue = meta.team === 100;
+        const { px, py } = worldToCanvas(p.x, p.z);
+
+        ctx.fillStyle = isBlue ? "#38bdf8" : "#f87171";
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 10px system-ui";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(meta.id), px, py);
+
+        ctx.fillStyle = "#e5e7eb";
+        ctx.font = "11px system-ui";
+        ctx.fillText(meta.champion, px, py - 15);
+
+        const item = document.createElement("div");
+        item.className = `player-item ${isBlue ? "blue" : "red"}`;
+        item.innerHTML = `<span>#${meta.id} ${meta.champion}</span><span class="coords">(${Math.round(p.x)}, ${Math.round(p.z)})</span>`;
+        playerList.appendChild(item);
+      });
+    }
+
+    function loadTimeline(data, sourceName) {
+      timelineData = data;
+      currentIndex = 0;
+      seekSlider.max = Math.max(0, (data.frames?.length || 1) - 1);
+      statusText.textContent = `Da tai: ${sourceName} (${data.frames?.length || 0} frames, 1 FPS)`;
+      render();
+    }
+
+    function stopPlayback() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      playBtn.textContent = "Play";
+    }
+
+    playBtn.addEventListener("click", () => {
+      if (!timelineData?.frames?.length) return;
+      if (timer) {
+        stopPlayback();
+        return;
+      }
+      playBtn.textContent = "Pause";
+      const speed = Number(speedSelect.value) || 1;
+      timer = setInterval(() => {
+        if (currentIndex < timelineData.frames.length - 1) {
+          currentIndex++;
+          render();
+        } else {
+          stopPlayback();
+        }
+      }, 1000 / speed);
+    });
+
+    speedSelect.addEventListener("change", () => {
+      if (timer) {
+        stopPlayback();
+        playBtn.click();
+      }
+    });
+
+    seekSlider.addEventListener("input", () => {
+      currentIndex = Number(seekSlider.value);
+      render();
+    });
+
+    trailToggle.addEventListener("change", render);
+
+    jsonInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      stopPlayback();
+      const text = await file.text();
+      loadTimeline(JSON.parse(text), file.name);
+    });
+
+    bgInput.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => { bgImage = img; render(); };
+      img.src = URL.createObjectURL(file);
+    });
+
+    // Auto-fetch if served over HTTP
+    fetch("../output/timeline_1fps.json")
+      .then((r) => {
+        if (!r.ok) throw new Error("not found");
+        return r.json();
+      })
+      .then((data) => loadTimeline(data, "output/timeline_1fps.json"))
+      .catch(() => {
+        statusText.textContent = "Hay chon file output/timeline_1fps.json o nut phia tren (hoac chay qua local HTTP server).";
+        drawDefaultMap();
+      });
+  </script>
+</body>
+</html>
