@@ -28,6 +28,7 @@ bool TimelineProcessor::loadFromJson(const std::string& jsonFilePath) {
     for (int i = 0; i < 10; ++i) {
         champions[i] = { i + 1, (i < 5 ? 100 : 200), "Unknown" };
         rawMovements[i].clear();
+        deathEvents[i].clear();
     }
 
     // Đọc thông tin 10 tướng
@@ -55,6 +56,21 @@ bool TimelineProcessor::loadFromJson(const std::string& jsonFilePath) {
         }
     }
 
+    // Đọc danh sách sự kiện chết (CHAMPION_KILL)
+    if (data.contains("deaths")) {
+        for (const auto& d : data["deaths"]) {
+            int id = d.value("id", 0);
+            if (id >= 1 && id <= 10) {
+                deathEvents[id - 1].push_back({
+                    d.value("deathTime", 0.0f),
+                    d.value("respawnTime", 0.0f),
+                    d.value("x", 0.0f),
+                    d.value("z", 0.0f)
+                });
+            }
+        }
+    }
+
     // Đảm bảo dữ liệu của từng người chơi luôn sắp xếp tăng dần theo thời gian
     for (int i = 0; i < 10; ++i) {
         std::sort(rawMovements[i].begin(), rawMovements[i].end(),
@@ -67,12 +83,21 @@ bool TimelineProcessor::loadFromJson(const std::string& jsonFilePath) {
 }
 
 PlayerPos2D TimelineProcessor::interpolatePlayer(int playerIndex, float targetSec) const {
+    const PlayerPos2D fountain = (champions[playerIndex].team == 100)
+        ? PlayerPos2D{400.0f, 400.0f}
+        : PlayerPos2D{14300.0f, 14300.0f};
+
+    // Giữ nguyên vị trí chết trong thời gian đếm số
+    for (const auto& d : deathEvents[playerIndex]) {
+        if (targetSec >= d.deathTime && targetSec < d.respawnTime) {
+            return { d.x, d.z };
+        }
+    }
+
     const auto& movs = rawMovements[playerIndex];
     if (movs.empty()) {
         // Mặc định ở bệ đá cổ nếu không có dữ liệu
-        return (champions[playerIndex].team == 100)
-            ? PlayerPos2D{400.0f, 400.0f}
-            : PlayerPos2D{14300.0f, 14300.0f};
+        return fountain;
     }
 
     auto it = std::lower_bound(movs.begin(), movs.end(), targetSec,
@@ -87,12 +112,23 @@ PlayerPos2D TimelineProcessor::interpolatePlayer(int playerIndex, float targetSe
 
     const auto& prev = *std::prev(it);
     const auto& next = *it;
-    float dt = next.time - prev.time;
-    float alpha = (dt > 0.0001f) ? (targetSec - prev.time) / dt : 0.0f;
+
+    // Nếu vừa hồi sinh giữa prev và next, nội suy từ bệ đá cổ thay vì từ vị trí chết
+    PlayerPos2D startPos{ prev.x, prev.z };
+    float startTime = prev.time;
+    for (const auto& d : deathEvents[playerIndex]) {
+        if (d.respawnTime > prev.time && d.respawnTime <= targetSec && d.respawnTime < next.time) {
+            startPos = fountain;
+            startTime = d.respawnTime;
+        }
+    }
+
+    float dt = next.time - startTime;
+    float alpha = (dt > 0.0001f) ? (targetSec - startTime) / dt : 0.0f;
 
     return {
-        prev.x + (next.x - prev.x) * alpha,
-        prev.z + (next.z - prev.z) * alpha
+        startPos.x + (next.x - startPos.x) * alpha,
+        startPos.z + (next.z - startPos.z) * alpha
     };
 }
 

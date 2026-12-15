@@ -8,6 +8,7 @@ private:
     int matchDuration = 0;
     std::array<ChampionMeta, 10> champions;
     std::array<std::vector<RawMovement>, 10> rawMovements;
+    std::array<std::vector<DeathEvent>, 10> deathEvents;
     std::vector<Frame1FPS> timeline1FPS;
 
     // Hàm nội suy tuyến tính tọa độ cho 1 người chơi tại giây targetSec
