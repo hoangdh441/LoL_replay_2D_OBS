@@ -20,15 +20,15 @@
 ## Cài đặt & Build trên máy mới
 
 ```powershell
-# 1. Clone repo (nếu dùng nhánh mới nhất có đầy đủ app & xử lý chết)
-git clone -b feat/death-event-handling https://github.com/hoangdh441/LoL_replay_2D.git
+# 1. Clone repo và đi vào thư mục dự án
+git clone https://github.com/hoangdh441/LoL_replay_2D.git
 cd LoL_replay_2D
 
 # 2. Biên dịch bộ xử lý nội suy 1 FPS
-g++ -std=c++17 -O2 -Iinclude src/main.cpp src/TimelineProcessor.cpp -o timeline_processor.exe
+g++ -std=c++17 -O2 -static -Iinclude src/main.cpp src/TimelineProcessor.cpp -o timeline_processor.exe
 
 # 3. Biên dịch launcher 1-click (Windows)
-g++ -std=c++17 -O2 src/launcher.cpp -o LoL_Replay_2D.exe
+g++ -std=c++17 -O2 -static src/launcher.cpp -o LoL_Replay_2D.exe
 ```
 
 ---
