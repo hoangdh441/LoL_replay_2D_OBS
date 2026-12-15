@@ -235,8 +235,14 @@ class AppHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), AppHandler)
     url = f"http://127.0.0.1:{PORT}/"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), AppHandler)
+    except OSError as exc:
+        print(f"[LoL_replay_2D] Cong {PORT} dang duoc su dung ({exc}). Dang mo {url}...")
+        webbrowser.open(url)
+        return
+
     print(f"[LoL_replay_2D] Dang chay tai {url}")
     print("[LoL_replay_2D] Nhan Ctrl+C de tat ung dung.")
     threading.Timer(0.8, lambda: webbrowser.open(url)).start()

@@ -7,9 +7,12 @@ và xuất ra JSON chuẩn cho LoL_replay_2D (để lol_replay_2d.exe nội suy 
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ctypes.wintypes
 import json
 import os
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -36,6 +39,95 @@ def detect_routing(match_id: str) -> str:
     return PLATFORM_TO_ROUTING.get(platform, "sea")
 
 
+_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def _load_windows_root_certs(ctx: ssl.SSLContext) -> int:
+    """Nạp Root CA từ Windows Certificate Store (phòng trường hợp MSYS2 Python thiếu cert.pem)."""
+    if sys.platform != "win32":
+        return 0
+
+    class CERT_CONTEXT(ctypes.Structure):
+        _fields_ = [
+            ("dwCertEncodingType", ctypes.wintypes.DWORD),
+            ("pbCertEncoded", ctypes.POINTER(ctypes.c_ubyte)),
+            ("cbCertEncoded", ctypes.wintypes.DWORD),
+            ("pCertInfo", ctypes.c_void_p),
+            ("hCertStore", ctypes.c_void_p),
+        ]
+
+    crypt32 = ctypes.windll.crypt32
+    crypt32.CertOpenSystemStoreW.argtypes = [ctypes.c_void_p, ctypes.wintypes.LPCWSTR]
+    crypt32.CertOpenSystemStoreW.restype = ctypes.c_void_p
+    crypt32.CertEnumCertificatesInStore.argtypes = [ctypes.c_void_p, ctypes.POINTER(CERT_CONTEXT)]
+    crypt32.CertEnumCertificatesInStore.restype = ctypes.POINTER(CERT_CONTEXT)
+    crypt32.CertCloseStore.argtypes = [ctypes.c_void_p, ctypes.wintypes.DWORD]
+    crypt32.CertCloseStore.restype = ctypes.wintypes.BOOL
+
+    store = crypt32.CertOpenSystemStoreW(None, "ROOT")
+    if not store:
+        return 0
+
+    pems: list[str] = []
+    p_ctx = ctypes.POINTER(CERT_CONTEXT)()
+    try:
+        while True:
+            p_ctx = crypt32.CertEnumCertificatesInStore(store, p_ctx)
+            if not p_ctx:
+                break
+            cert = p_ctx.contents
+            if cert.dwCertEncodingType & 0x1 and cert.cbCertEncoded > 0:
+                der = bytes(ctypes.cast(cert.pbCertEncoded, ctypes.POINTER(ctypes.c_ubyte * cert.cbCertEncoded)).contents)
+                pems.append(ssl.DER_cert_to_PEM_cert(der))
+    finally:
+        crypt32.CertCloseStore(store, 0)
+
+    if not pems:
+        return 0
+    ctx.load_verify_locations(cadata="".join(pems))
+    return len(pems)
+
+
+def _get_ssl_context() -> ssl.SSLContext:
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is not None:
+        return _SSL_CONTEXT
+
+    ctx = ssl.create_default_context()
+    if ctx.cert_store_stats().get("x509_ca", 0) == 0:
+        ca_candidates: list[Path] = []
+        try:
+            import certifi  # type: ignore
+            ca_candidates.append(Path(certifi.where()))
+        except Exception:
+            pass
+
+        prefix = Path(sys.prefix)
+        ca_candidates.extend([
+            prefix / "etc" / "ssl" / "cert.pem",
+            prefix / "etc" / "ssl" / "certs" / "ca-bundle.crt",
+            prefix.parent / "usr" / "ssl" / "certs" / "ca-bundle.crt",
+            Path(r"C:\msys64\usr\ssl\certs\ca-bundle.crt"),
+            Path(r"C:\Program Files\Git\mingw64\etc\ssl\certs\ca-bundle.crt"),
+            Path(r"C:\Program Files\Git\usr\ssl\certs\ca-bundle.crt"),
+        ])
+
+        for ca_path in ca_candidates:
+            if ca_path.is_file():
+                try:
+                    ctx.load_verify_locations(cafile=str(ca_path))
+                    if ctx.cert_store_stats().get("x509_ca", 0) > 0:
+                        break
+                except Exception:
+                    pass
+
+        if ctx.cert_store_stats().get("x509_ca", 0) == 0:
+            _load_windows_root_certs(ctx)
+
+    _SSL_CONTEXT = ctx
+    return ctx
+
+
 def riot_get(url: str, api_key: str) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
@@ -46,7 +138,7 @@ def riot_get(url: str, api_key: str) -> dict[str, Any]:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=20, context=_get_ssl_context()) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
