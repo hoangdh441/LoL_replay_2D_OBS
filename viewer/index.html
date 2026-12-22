@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LoL Replay 2D — Match History & Minimap Viewer</title>
+  <title>LoL Replay 2D — OBS Video to Minimap 2D</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -25,7 +25,7 @@
       padding: 16px;
     }
     .container {
-      max-width: 1200px;
+      max-width: 1040px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -37,19 +37,30 @@
       border-radius: 12px;
       padding: 14px;
     }
-    .search-bar {
+    .header-bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      justify-content: space-between;
       align-items: center;
+      gap: 12px;
     }
-    input[type="text"], input[type="password"], select {
+    .header-title {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .header-sub {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 4px 0 0;
+    }
+    input[type="text"], select {
       background: #0f172a;
       color: var(--text);
       border: 1px solid #374151;
       border-radius: 6px;
       padding: 8px 10px;
-      font-size: 14px;
+      font-size: 13px;
     }
     button {
       background: #2563eb;
@@ -69,11 +80,11 @@
     button.secondary:hover { background: #374151; }
     .main-grid {
       display: grid;
-      grid-template-columns: 300px 560px 1fr;
+      grid-template-columns: 600px 1fr;
       gap: 16px;
       align-items: start;
     }
-    @media (max-width: 1120px) {
+    @media (max-width: 960px) {
       .main-grid { grid-template-columns: 1fr; }
     }
     canvas {
@@ -105,39 +116,6 @@
       text-align: right;
     }
     h2 { margin: 0 0 10px; font-size: 15px; }
-    .match-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      max-height: 540px;
-      overflow-y: auto;
-    }
-    .match-item {
-      padding: 10px;
-      border-radius: 8px;
-      background: #0f172a;
-      border: 1px solid #1f2937;
-      border-left: 4px solid var(--muted);
-      cursor: pointer;
-      transition: background 0.15s;
-    }
-    .match-item:hover { background: #1e293b; }
-    .match-item.win { border-left-color: var(--green); }
-    .match-item.loss { border-left-color: var(--red); }
-    .match-item.active { outline: 2px solid var(--accent); }
-    .match-top {
-      display: flex;
-      justify-content: space-between;
-      font-weight: 600;
-      font-size: 14px;
-    }
-    .match-sub {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      color: var(--muted);
-      margin-top: 4px;
-    }
     .player-list {
       display: flex;
       flex-direction: column;
@@ -156,54 +134,87 @@
     }
     .player-item.blue { border-left-color: var(--blue); }
     .player-item.red { border-left-color: var(--red); }
+    .player-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .player-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 2px solid var(--muted);
+      background: #1e293b;
+    }
+    .player-item.blue .player-avatar { border-color: var(--blue); }
+    .player-item.red .player-avatar { border-color: var(--red); }
     .coords { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
-    .status { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .status { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.4; }
     label.file-btn {
       display: inline-block;
       background: #1e293b;
       border: 1px dashed #475569;
       border-radius: 8px;
-      padding: 7px 10px;
-      font-size: 12px;
+      padding: 9px 10px;
+      font-size: 13px;
       cursor: pointer;
       width: 100%;
       text-align: center;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
+      transition: background 0.15s, border-color 0.15s;
     }
+    label.file-btn:hover {
+      background: #283548;
+      border-color: var(--blue);
+    }
+    label.file-btn.primary {
+      background: #1d4ed8;
+      border: 1px solid #3b82f6;
+      color: #fff;
+      font-weight: 600;
+    }
+    label.file-btn.primary:hover { background: #1e40af; }
     label.file-btn input { display: none; }
+    .field-group {
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .field-group label {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .progress-wrap {
+      display: none;
+      margin-top: 8px;
+      background: #0f172a;
+      border: 1px solid #1f2937;
+      border-radius: 6px;
+      height: 10px;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #2563eb, #38bdf8);
+      transition: width 0.25s ease;
+    }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="card">
-      <div class="search-bar">
-        <input id="riotIdInput" type="text" placeholder="Nhap In-game (vd: TenGame#VN2)" style="flex: 1; min-width: 200px;" />
-        <select id="platformSelect">
-          <option value="VN2">VN2</option>
-          <option value="KR">KR</option>
-          <option value="JP1">JP1</option>
-          <option value="SG2">SG2</option>
-          <option value="TW2">TW2</option>
-          <option value="NA1">NA1</option>
-          <option value="EUW1">EUW1</option>
-          <option value="OC1">OC1</option>
-        </select>
-        <input id="apiKeyInput" type="password" placeholder="Riot API Key (RGAPI-...)" style="width: 240px;" />
-        <button id="searchBtn">Tim Match History</button>
+    <div class="card header-bar">
+      <div>
+        <h1 class="header-title">LoL Replay 2D — OBS Video Extractor</h1>
+        <p class="header-sub">Tai len video quay che do Spectator (.mp4 / .mkv) de trich xuat vi tri 10 nguoi choi len Minimap 2D (1 FPS).</p>
       </div>
-      <div class="status" id="searchStatus">Nhap ten In-game (Ten#Tag) va Riot API Key de xem lich su dau.</div>
     </div>
 
     <div class="main-grid">
       <div class="card">
-        <h2>Match History</h2>
-        <div class="match-list" id="matchList">
-          <div class="status">Chua co du lieu tran dau.</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <canvas id="minimap" width="560" height="560"></canvas>
+        <canvas id="minimap" width="600" height="600"></canvas>
         <div class="controls">
           <div class="row">
             <button id="playBtn" class="secondary">Play</button>
@@ -225,33 +236,44 @@
       </div>
 
       <div class="card">
-        <h2>10 Nguoi choi (1 FPS)</h2>
-        <label class="file-btn">
-          Chon file .rofl (tu dong lay 1f/phut + noi suy)
-          <input type="file" id="roflInput" accept=".rofl" />
+        <h2>Xu ly Video Replay OBS</h2>
+        <div class="field-group">
+          <label for="replaySpeedSelect">Toc do replay khi quay OBS</label>
+          <select id="replaySpeedSelect">
+            <option value="1">1x (binh thuong)</option>
+            <option value="2">2x</option>
+            <option value="4">4x</option>
+            <option value="8">8x</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label for="roiInput">Vung Minimap ROI (bo trong de tu dong do)</label>
+          <input id="roiInput" type="text" placeholder="Tu dong (hoac nhap x,y,size)" />
+        </div>
+        <label class="file-btn primary">
+          Tai len Video OBS (.mp4 / .mkv)
+          <input type="file" id="videoInput" accept="video/*,.mp4,.mkv,.avi,.mov" />
         </label>
         <label class="file-btn">
           Mo file timeline_1fps.json offline
           <input type="file" id="jsonInput" accept=".json" />
         </label>
         <label class="file-btn">
-          Chon anh nen Minimap (tuy chon)
+          Doi anh nen Minimap (tuy chon)
           <input type="file" id="bgInput" accept="image/*" />
         </label>
-        <div class="status" id="statusText">San sang.</div>
+        <div class="progress-wrap" id="progressWrap">
+          <div class="progress-bar" id="progressBar"></div>
+        </div>
+        <div class="status" id="statusText">San sang. Chon video OBS de bat dau trich xuat vi tri 10 nguoi choi.</div>
+
+        <h2 style="margin-top: 14px;">10 Nguoi choi (1 FPS)</h2>
         <div class="player-list" id="playerList"></div>
       </div>
     </div>
   </div>
 
   <script>
-    const riotIdInput = document.getElementById("riotIdInput");
-    const platformSelect = document.getElementById("platformSelect");
-    const apiKeyInput = document.getElementById("apiKeyInput");
-    const searchBtn = document.getElementById("searchBtn");
-    const searchStatus = document.getElementById("searchStatus");
-    const matchList = document.getElementById("matchList");
-
     const canvas = document.getElementById("minimap");
     const ctx = canvas.getContext("2d");
     const playBtn = document.getElementById("playBtn");
@@ -259,9 +281,13 @@
     const seekSlider = document.getElementById("seekSlider");
     const timeLabel = document.getElementById("timeLabel");
     const trailToggle = document.getElementById("trailToggle");
-    const roflInput = document.getElementById("roflInput");
+    const replaySpeedSelect = document.getElementById("replaySpeedSelect");
+    const roiInput = document.getElementById("roiInput");
+    const videoInput = document.getElementById("videoInput");
     const jsonInput = document.getElementById("jsonInput");
     const bgInput = document.getElementById("bgInput");
+    const progressWrap = document.getElementById("progressWrap");
+    const progressBar = document.getElementById("progressBar");
     const statusText = document.getElementById("statusText");
     const playerList = document.getElementById("playerList");
 
@@ -269,11 +295,23 @@
     let bgImage = null;
     let currentIndex = 0;
     let timer = null;
+    const portraitImages = {};
+    let portraitBust = Date.now();
 
-    // Restore saved API key & Riot ID
-    apiKeyInput.value = localStorage.getItem("lol_replay_api_key") || "";
-    riotIdInput.value = localStorage.getItem("lol_replay_riot_id") || "";
-    platformSelect.value = localStorage.getItem("lol_replay_platform") || "VN2";
+    function preloadPortraits() {
+      portraitBust = Date.now();
+      for (let id = 1; id <= 10; id++) {
+        const img = new Image();
+        img.onload = () => {
+          portraitImages[id] = img;
+          render();
+        };
+        img.onerror = () => {
+          delete portraitImages[id];
+        };
+        img.src = `/output/portraits/p${id}.png?v=${portraitBust}`;
+      }
+    }
 
     function formatTime(sec) {
       const m = String(Math.floor(sec / 60)).padStart(2, "0");
@@ -313,11 +351,6 @@
       ctx.moveTo(28, h - 28); ctx.lineTo(w - 28, 28);
       ctx.moveTo(28, h - 28); ctx.lineTo(w - 28, h - 28); ctx.lineTo(w - 28, 28);
       ctx.stroke();
-
-      ctx.fillStyle = "rgba(56, 189, 248, 0.35)";
-      ctx.beginPath(); ctx.arc(34, h - 34, 20, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "rgba(248, 113, 113, 0.35)";
-      ctx.beginPath(); ctx.arc(w - 34, 34, 20, 0, Math.PI * 2); ctx.fill();
     }
 
     function render() {
@@ -327,16 +360,17 @@
       if (!timelineData || !timelineData.frames?.length) return;
 
       const frame = timelineData.frames[currentIndex];
+      const baseClock = timelineData.startClockSec || 0;
       const totalSec = timelineData.frames[timelineData.frames.length - 1].second || 0;
       const participants = timelineData.participants || [];
-      timeLabel.textContent = `${formatTime(frame.second)} / ${formatTime(totalSec)}`;
+      timeLabel.textContent = `${formatTime(baseClock + frame.second)} / ${formatTime(baseClock + totalSec)}`;
       seekSlider.value = currentIndex;
 
       if (trailToggle.checked && currentIndex > 0) {
         const startIdx = Math.max(0, currentIndex - 15);
         for (let i = 0; i < 10; i++) {
           const meta = participants[i] || { team: i < 5 ? 100 : 200 };
-          ctx.strokeStyle = meta.team === 100 ? "rgba(56, 189, 248, 0.45)" : "rgba(248, 113, 113, 0.45)";
+          ctx.strokeStyle = meta.team === 100 ? "rgba(56, 189, 248, 0.55)" : "rgba(248, 113, 113, 0.55)";
           ctx.lineWidth = 2;
           ctx.beginPath();
           for (let f = startIdx; f <= currentIndex; f++) {
@@ -354,25 +388,50 @@
         const meta = participants[idx] || { id: idx + 1, team: idx < 5 ? 100 : 200, champion: "Unknown" };
         const isBlue = meta.team === 100;
         const { px, py } = worldToCanvas(p.x, p.z);
+        const radius = 14;
+        const pImg = portraitImages[meta.id];
 
-        ctx.fillStyle = isBlue ? "#38bdf8" : "#f87171";
-        ctx.strokeStyle = "#0f172a";
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(px, py, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        if (pImg) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+          ctx.closePath();
+          ctx.clip();
+          ctx.drawImage(pImg, px - radius, py - radius, radius * 2, radius * 2);
+          ctx.restore();
 
+          ctx.strokeStyle = isBlue ? "#38bdf8" : "#f87171";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = isBlue ? "#38bdf8" : "#f87171";
+          ctx.strokeStyle = "#0f172a";
+          ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 11px system-ui";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(meta.id), px, py);
+        }
+
+        // Small ID badge at bottom-right of champion icon
+        ctx.fillStyle = isBlue ? "#0284c7" : "#dc2626";
+        ctx.beginPath(); ctx.arc(px + radius * 0.72, py + radius * 0.72, 6, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 10px system-ui";
+        ctx.font = "bold 8px system-ui";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(String(meta.id), px, py);
-
-        ctx.fillStyle = "#e5e7eb";
-        ctx.font = "11px system-ui";
-        ctx.fillText(meta.champion, px, py - 15);
+        ctx.fillText(String(meta.id), px + radius * 0.72, py + radius * 0.72);
 
         const item = document.createElement("div");
         item.className = `player-item ${isBlue ? "blue" : "red"}`;
-        item.innerHTML = `<span>#${meta.id} ${meta.champion}</span><span class="coords">(${Math.round(p.x)}, ${Math.round(p.z)})</span>`;
+        const avatarSrc = pImg ? pImg.src : "";
+        const avatarHtml = avatarSrc ? `<img class="player-avatar" src="${avatarSrc}" alt="#${meta.id}" />` : "";
+        item.innerHTML = `<span class="player-left">${avatarHtml}<span>#${meta.id} ${meta.champion}</span></span><span class="coords">(${Math.round(p.x)}, ${Math.round(p.z)})</span>`;
         playerList.appendChild(item);
       });
     }
@@ -388,64 +447,12 @@
       currentIndex = 0;
       seekSlider.max = Math.max(0, (data.frames?.length || 1) - 1);
       statusText.textContent = `Da tai: ${sourceName} (${data.frames?.length || 0} frames, 1 FPS)`;
+      preloadPortraits();
       render();
       if (data.frames?.length > 1) {
         playBtn.click();
       }
     }
-
-    searchBtn.addEventListener("click", async () => {
-      const riotId = riotIdInput.value.trim();
-      const platform = platformSelect.value;
-      const apiKey = apiKeyInput.value.trim();
-
-      localStorage.setItem("lol_replay_api_key", apiKey);
-      localStorage.setItem("lol_replay_riot_id", riotId);
-      localStorage.setItem("lol_replay_platform", platform);
-
-      searchStatus.textContent = "Dang tim kiem Match History...";
-      matchList.innerHTML = "";
-
-      try {
-        const url = `/api/matches?riotId=${encodeURIComponent(riotId)}&platform=${encodeURIComponent(platform)}&apiKey=${encodeURIComponent(apiKey)}`;
-        const resp = await fetch(url);
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || "Loi API");
-
-        searchStatus.textContent = `Tim thay ${data.matches.length} tran gan nhat cua ${data.riotId}. Bam vao 1 tran de xem Minimap 2D.`;
-        data.matches.forEach((m) => {
-          const el = document.createElement("div");
-          el.className = `match-item ${m.win ? "win" : "loss"}`;
-          el.innerHTML = `
-            <div class="match-top">
-              <span>${m.champion} (${m.win ? "Thang" : "Thua"})</span>
-              <span>${m.kills}/${m.deaths}/${m.assists}</span>
-            </div>
-            <div class="match-sub">
-              <span>${m.matchId}</span>
-              <span>${formatTime(m.duration)}</span>
-            </div>
-          `;
-          el.addEventListener("click", async () => {
-            document.querySelectorAll(".match-item").forEach((x) => x.classList.remove("active"));
-            el.classList.add("active");
-            statusText.textContent = `Dang tai timeline 1 FPS cho ${m.matchId}...`;
-            try {
-              const tUrl = `/api/timeline?matchId=${encodeURIComponent(m.matchId)}&platform=${encodeURIComponent(platform)}&apiKey=${encodeURIComponent(apiKey)}`;
-              const tResp = await fetch(tUrl);
-              const tData = await tResp.json();
-              if (!tResp.ok) throw new Error(tData.error || "Loi tai timeline");
-              loadTimeline(tData, m.matchId);
-            } catch (err) {
-              statusText.textContent = `Loi: ${err.message}`;
-            }
-          });
-          matchList.appendChild(el);
-        });
-      } catch (err) {
-        searchStatus.textContent = `Loi: ${err.message}`;
-      }
-    });
 
     playBtn.addEventListener("click", () => {
       if (!timelineData?.frames?.length) return;
@@ -473,29 +480,75 @@
 
     trailToggle.addEventListener("change", render);
 
-    roflInput.addEventListener("change", async (e) => {
+    function setProgress(pct, visible = true) {
+      progressWrap.style.display = visible ? "block" : "none";
+      progressBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+
+    function uploadVideoWithProgress(url, file) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url, true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.round((ev.loaded / ev.total) * 100);
+            setProgress(pct, true);
+            statusText.textContent = `Dang tai len ${file.name}: ${pct}% (${(ev.loaded / (1024 * 1024)).toFixed(1)} / ${(ev.total / (1024 * 1024)).toFixed(1)} MB)...`;
+          }
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || "{}");
+            if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+            else reject(new Error(data.error || `Loi HTTP ${xhr.status}`));
+          } catch {
+            reject(new Error(`Loi phan hoi server (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Loi ket noi khi tai video len server."));
+        xhr.send(file);
+      });
+    }
+
+    videoInput.addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      const apiKey = apiKeyInput.value.trim();
-      localStorage.setItem("lol_replay_api_key", apiKey);
-      statusText.textContent = `Dang doc ${file.name}, lay 1 frame/phut va noi suy 1 FPS...`;
+      stopPlayback();
+      setProgress(0, true);
+      statusText.textContent = `Dang tai len ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)...`;
       try {
-        const resp = await fetch("/api/rofl", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fileName: file.name,
-            apiKey,
-            platform: platformSelect.value,
-          }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || "Loi xu ly file .rofl");
-        loadTimeline(data, file.name);
+        const roi = roiInput.value.trim();
+        const replaySpeed = replaySpeedSelect.value || "1";
+        const url = `/api/upload-video?filename=${encodeURIComponent(file.name)}&roi=${encodeURIComponent(roi)}&speed=${encodeURIComponent(replaySpeed)}`;
+        const { jobId } = await uploadVideoWithProgress(url, file);
+        if (!jobId) throw new Error("Khong nhan duoc jobId tu server.");
+
+        while (true) {
+          await new Promise((r) => setTimeout(r, 800));
+          const jobResp = await fetch(`/api/job?id=${encodeURIComponent(jobId)}`);
+          const job = await jobResp.json();
+          if (!jobResp.ok) throw new Error(job.error || "Loi kiem tra tien do.");
+
+          if (typeof job.progress === "number") setProgress(job.progress, true);
+          if (job.message) statusText.textContent = job.message;
+
+          if (job.status === "done") {
+            setProgress(100, false);
+            loadTimeline(job.result, file.name);
+            break;
+          }
+          if (job.status === "error") {
+            throw new Error(job.error || "Loi xu ly video.");
+          }
+        }
       } catch (err) {
+        setProgress(0, false);
         statusText.textContent = `Loi: ${err.message}`;
       } finally {
-        roflInput.value = "";
+        videoInput.value = "";
       }
     });
 
@@ -514,6 +567,11 @@
       img.src = URL.createObjectURL(file);
     });
 
+    // Auto-load official Summoner's Rift minimap image
+    const defaultMinimap = new Image();
+    defaultMinimap.onload = () => { bgImage = defaultMinimap; render(); };
+    defaultMinimap.onerror = () => { drawDefaultMap(); };
+    defaultMinimap.src = "./minimap.png";
     drawDefaultMap();
   </script>
 </body>

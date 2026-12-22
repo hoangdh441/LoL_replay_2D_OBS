@@ -1,0 +1,11 @@
+# Core Computer Vision & Tracking dependencies for LoL_replay_2D
+# On NVIDIA GPU machines, install PyTorch with CUDA first:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+# On CPU-only machines:
+#   pip install torch torchvision
+torch
+torchvision
+ultralytics
+opencv-python
+scipy
+numpy

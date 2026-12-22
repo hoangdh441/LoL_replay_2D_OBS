@@ -1,63 +1,76 @@
-# LoL_replay_2D
+# LoL Replay 2D — OBS Minimap Vision Extractor
 
-Ứng dụng xem lại vị trí di chuyển của **10 người chơi ở chuẩn 1 FPS** trên **Minimap 2D** (Summoner's Rift), hỗ trợ tra cứu trực tiếp theo **In-game (Riot ID)**, chọn trận từ **Match History**, hoặc mở file `.rofl` / `.json`.
+Ứng dụng quét **Minimap từ video replay OBS (chế độ Spectator)** bằng **YOLOv8n + MobileNetV3-Small Re-ID + Clock OCR**, nội suy về chuẩn **1 FPS** bằng C++17 (`TimelineProcessor`), và chiếu vị trí **10 người chơi** (kèm icon tướng thật & quỹ đạo di chuyển) lên **Minimap 2D** (Summoner's Rift).
 
 ## Tính năng chính
-- **Tra cứu Match History theo In-game (`Ten#Tag`)** và chọn trận đấu muốn xem.
-- **Tích hợp đọc file `.rofl`**: tự nhận diện Match ID từ tên file (vd: `VN2-1658760764.rofl`) để lấy tọa độ 1 frame/phút + events từ Riot Match-v5 Timeline API.
-- **Xử lý & Nội suy 1 FPS bằng C++17** (`timeline_processor.exe`): nội suy tọa độ 10 người chơi về từng giây, có xử lý sự kiện chết (`CHAMPION_KILL`) để giữ vị trí chết và snap về bệ đá cổ khi hồi sinh.
-- **Minimap 2D Viewer** (`viewer/index.html`): hiển thị 10 tướng theo màu đội (Blue/Red), quỹ đạo di chuyển, thanh tua thời gian, `Play/Pause`, và tốc độ `1x / 2x / 5x / 10x`.
+- **Quét Minimap từ Video OBS (`.mp4` / `.mkv`)**:
+  - Hỗ trợ quay nhanh **8x ở 10 FPS** (trận 30 phút chỉ tốn ~50–150 MB và xử lý trong **< 1 phút** trên GPU NVIDIA).
+  - **Clock OCR (`tools/clock_ocr.py`)**: Tự động đọc đồng hồ trận đấu `MM:SS` ở giữa-trên HUD Spectator, khớp thời gian in-game chính xác kể cả khi đầu video dừng ở `00:00`, pause, hoặc cắt từ giữa trận.
+  - **YOLOv8n (`vision/models/minimap_best.pt`)**: Đã train sẵn (`mAP50 = 98.5%`, `Precision = 99.7%`), loại bỏ trụ/nhà lính/lính/tuyết bản đồ mùa đông và phát hiện chuẩn cả cụm tướng chồng lấn.
+  - **Tracklet + MobileNetV3-Small Re-ID**: Nối quỹ đạo 2 tầng, bầu chọn ngoại hình đa khung hình, lọc gai teleport và lọc báo chết giả.
+- **Xử lý & Nội suy 1 FPS (C++17)**: `TimelineProcessor` lấp đầy các giây bị che khuất, giữ vị trí chết và snap về bệ đá cổ khi hồi sinh.
+- **Giao diện Web Minimap 2D (`viewer/index.html`)**: Tải video theo chunk `4 MB` (chịu được file lớn 2–4 GB không tràn RAM), thanh tiến độ `%`, hiển thị sẵn nền Summoner's Rift + 10 icon tướng cắt từ HUD.
 
 ---
 
-## Yêu cầu môi trường (cho máy mới)
-1. **Python 3.10+** (chỉ dùng thư viện chuẩn, không cần `pip install` thêm gói ngoài).
-2. **Trình biên dịch C++17** (khuyên dùng `g++` qua MSYS2/MinGW trên Windows).
-3. **Riot API Key** (lấy miễn phí tại [developer.riotgames.com](https://developer.riotgames.com/) — lưu ý Development Key hết hạn sau 24 giờ).
+## Yêu cầu cài đặt trên máy mới (Windows)
+1. **Python 3.10 – 3.12** (khuyên dùng Python 3.12 bản chuẩn Windows từ [python.org](https://www.python.org/)).
+2. **Trình biên dịch C++17 (`g++`)** (ví dụ qua MSYS2/MinGW) để biên dịch `timeline_processor.exe` và `LoL_Replay_2D.exe`.
+3. **GPU NVIDIA (khuyên dùng)** để xử lý nhanh gấp 5–10 lần (vẫn chạy được trên CPU thuần nếu máy không có card NVIDIA).
 
 ---
 
-## Cài đặt & Build trên máy mới
+## Hướng dẫn cài đặt & chạy từ đầu
 
+### Bước 1: Clone dự án
 ```powershell
-# 1. Clone repo và đi vào thư mục dự án
-git clone https://github.com/hoangdh441/LoL_replay_2D.git
-cd LoL_replay_2D
+git clone https://github.com/hoangdh441/LoL_replay_2D_OBS.git
+cd LoL_replay_2D_OBS
+```
 
-# 2. Biên dịch bộ xử lý nội suy 1 FPS
+### Bước 2: Biên dịch bộ nội suy C++17 (`timeline_processor.exe`) & Launcher
+```powershell
 g++ -std=c++17 -O2 -static -Iinclude src/main.cpp src/TimelineProcessor.cpp -o timeline_processor.exe
-
-# 3. Biên dịch launcher 1-click (Windows)
 g++ -std=c++17 -O2 -static src/launcher.cpp -o LoL_Replay_2D.exe
 ```
 
----
-
-## Hướng dẫn sử dụng
-
-### Cách 1: Dùng App 1-click (Khuyên dùng)
-1. Mở **`LoL_Replay_2D.exe`** (hoặc chạy `python tools/app_server.py`).
-2. Trình duyệt tự mở tại `http://127.0.0.1:8765/`.
-3. Nhập **In-game (`Ten#Tag`)**, chọn Server (`VN2`, `KR`...), dán **Riot API Key** $\rightarrow$ bấm **Tim Match History**.
-4. Bấm chọn một trận bất kỳ trong danh sách bên trái $\rightarrow$ Minimap 2D sẽ tự động phát.
-   *(Hoặc dùng nút **"Chon file .rofl"** ở bảng bên phải để chọn trực tiếp file `.rofl` trên máy).*
-
-### Cách 2: Test nhanh offline (không cần Riot API Key)
+### Bước 3: Tạo môi trường ảo `.venv` và cài thư viện Python
 ```powershell
-.\timeline_processor.exe data/sample_raw.json output/timeline_1fps.json
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+
+# Nếu máy CÓ GPU NVIDIA (CUDA):
+.\.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# Nếu máy CHỈ CÓ CPU:
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
-Sau đó mở `viewer/index.html` trên trình duyệt và bấm **"Mo file timeline_1fps.json offline"** để chọn `output/timeline_1fps.json`.
+*(Model `vision/models/minimap_best.pt` đã có sẵn trong repo, không cần train lại. Lần chạy đầu tiên cần có mạng để `torchvision` tải 1 lần trọng số `mobilenet_v3_small` ~10 MB).*
 
-### Cách 3: Chạy CLI thủ công với Match ID / `.rofl`
+### Bước 4: Khởi động ứng dụng
 ```powershell
-python tools/riot_timeline_fetcher.py VN2_1672753095 --api-key "RGAPI-xxxx" -o data/parsed_match.json
-.\timeline_processor.exe data/parsed_match.json output/timeline_1fps.json
+.\.venv\Scripts\python.exe tools/app_server.py
+```
+*(Hoặc bấm đúp **`LoL_Replay_2D.exe`**).*
+
+Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8765/`**:
+1. Chọn file video OBS quay ở **chế độ Spectator** (khuyên dùng **Minimap Scale ~50–60**, tốc độ **8x**, **10 FPS** ở độ phân giải 1080p).
+2. Chờ thanh tiến độ `%` xử lý hoàn tất $\rightarrow$ Minimap 2D sẽ tự động phát vị trí 10 người chơi ở chuẩn 1 FPS.
+
+### Chạy bằng dòng lệnh (tùy chọn xuất video debug)
+```powershell
+.\.venv\Scripts\python.exe tools/vision_extractor.py path\to\replay.mp4 output/timeline_1fps.json --debug-video output/debug.mp4
 ```
 
 ---
 
 ## Cấu trúc thư mục
-- `include/`, `src/`: Mã nguồn C++ (`TimelineProcessor`, `main.cpp`, `launcher.cpp`).
-- `tools/`: Script Python (`app_server.py`, `riot_timeline_fetcher.py`, `rofl_parser.py`).
-- `viewer/index.html`: Giao diện web Minimap 2D (HTML5 Canvas).
-- `data/`, `output/`: Dữ liệu JSON đầu vào và kết quả `timeline_1fps.json`.
+- `tools/vision_extractor.py`: Pipeline thị giác máy tính (ROI + YOLOv8n + MobileNetV3 Tracklet Re-ID).
+- `tools/clock_ocr.py`: Đọc đồng hồ trận đấu `MM:SS` từ HUD Spectator.
+- `tools/build_synthetic_dataset.py`: Sinh dữ liệu giả lập từ Data Dragon để train lại YOLO nếu cần.
+- `tools/app_server.py`: Local web server (upload theo chunk `4 MB` + background job + tiến độ `%`).
+- `include/`, `src/`: Mã nguồn C++17 (`TimelineProcessor`, `main.cpp`, `launcher.cpp`).
+- `vision/models/minimap_best.pt`: Model YOLOv8n đã huấn luyện sẵn (`6.5 MB`).
+- `vision/assets/clock_digits/`: 10 mẫu chữ số `0–9` của đồng hồ Spectator.
+- `viewer/`: Giao diện web Minimap 2D (`index.html`, `minimap.png`).

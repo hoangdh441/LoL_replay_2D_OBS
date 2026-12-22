@@ -1,7 +1,28 @@
 ﻿build/
 .vscode/
 .idea/
+.venv/
+__pycache__/
+*.pyc
 *.exe
 *.obj
 *.rofl
-assets/
+*.mp4
+*.mkv
+/assets/
+
+# Training & temporary artifacts (keep vision/models/minimap_best.pt and vision/assets/clock_digits/)
+runs/
+yolov8n.pt
+vision/dataset/
+vision/runs/
+vision/assets/champions/
+vision/assets/bg_winter_real.png
+
+# Local runtime & test data
+data/uploads/
+data/*.json
+!data/sample_raw.json
+output/*.json
+!output/timeline_1fps.json
+output/portraits/

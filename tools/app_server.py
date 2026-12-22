@@ -2,17 +2,18 @@
 """
 Local App Server cho LoL_replay_2D:
 - Phục vụ giao diện Minimap 2D tại http://127.0.0.1:8765/
-- API /api/matches: Tra cứu Riot ID (GameName#TagLine) -> PUUID -> Match History
-- API /api/timeline: Tải timeline trận đấu -> chạy timeline_processor.exe nội suy 1 FPS -> trả JSON cho UI
+- API POST /api/upload-video: Stream video OBS theo chunk ra đĩa -> chạy obs_extractor.exe ở background -> trả jobId
+- API GET /api/job?id=...: Trả tiến độ % và kết quả timeline_1fps.json khi hoàn tất
 """
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
-import sys
 import threading
 import urllib.parse
+import uuid
 import webbrowser
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -20,164 +21,113 @@ from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "tools"))
-
-from riot_timeline_fetcher import (  # noqa: E402
-    PLATFORM_TO_ROUTING,
-    detect_routing,
-    fetch_match_timeline,
-    normalize_match_id,
-    riot_get,
-)
-
 PORT = 8765
+CHUNK_SIZE = 4 * 1024 * 1024  # 4 MB
+
+JOBS_LOCK = threading.Lock()
+EXTRACTOR_LOCK = threading.Lock()
+JOBS: dict[str, dict[str, Any]] = {}
+PROGRESS_RE = re.compile(r"\[Progress\]\s*(\d+)\s*/\s*(\d+)")
 
 
-def get_routing_for_platform(platform: str) -> str:
-    return PLATFORM_TO_ROUTING.get(platform.upper(), "sea")
+def sanitize_filename(name: str) -> str:
+    base = Path(name).name.strip() or "replay.mp4"
+    return re.sub(r"[^A-Za-z0-9._-]", "_", base)
 
 
-def get_account_routing(platform: str) -> str:
-    # Account-v1 dùng americas / europe / asia (SEA dùng asia cho account-v1)
-    r = get_routing_for_platform(platform)
-    return "asia" if r == "sea" else r
+def update_job(job_id: str, **fields: Any) -> None:
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(fields)
 
 
-def handle_matches(query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
-    riot_id = (query.get("riotId", [""])[0]).strip()
-    platform = (query.get("platform", ["VN2"])[0]).strip().upper()
-    api_key = (query.get("apiKey", [""])[0]).strip()
-    count = min(20, max(1, int(query.get("count", ["10"])[0] or 10)))
-
-    if not api_key:
-        return 400, {"error": "Vui long nhap Riot API Key."}
-    if "#" not in riot_id:
-        return 400, {"error": "Riot ID phai co dang TenGame#Tag (vd: Player#VN2)."}
-
-    game_name, tag_line = riot_id.split("#", 1)
-    acc_routing = get_account_routing(platform)
-    match_routing = get_routing_for_platform(platform)
-
-    acc_url = (
-        f"https://{acc_routing}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/"
-        f"{urllib.parse.quote(game_name)}/{urllib.parse.quote(tag_line)}"
-    )
-    account = riot_get(acc_url, api_key)
-    puuid = account["puuid"]
-
-    ids_url = (
-        f"https://{match_routing}.api.riotgames.com/lol/match/v5/matches/by-puuid/"
-        f"{puuid}/ids?start=0&count={count}"
-    )
-    match_ids = riot_get(ids_url, api_key)
-
-    matches: list[dict[str, Any]] = []
-    for mid in match_ids:
-        try:
-            m_data = riot_get(
-                f"https://{match_routing}.api.riotgames.com/lol/match/v5/matches/{mid}",
-                api_key,
-            )
-            info = m_data.get("info", {})
-            duration = int(info.get("gameDuration", 0))
-            if duration > 10000:
-                duration = int(round(duration / 1000.0))
-
-            me = next(
-                (p for p in info.get("participants", []) if p.get("puuid") == puuid),
-                {},
-            )
-            matches.append({
-                "matchId": mid,
-                "champion": me.get("championName", "Unknown"),
-                "win": bool(me.get("win", False)),
-                "kills": me.get("kills", 0),
-                "deaths": me.get("deaths", 0),
-                "assists": me.get("assists", 0),
-                "duration": duration,
-                "gameMode": info.get("gameMode", "CLASSIC"),
-                "gameCreation": info.get("gameCreation", 0),
-            })
-        except Exception:
-            matches.append({"matchId": mid, "champion": "Unknown", "duration": 0})
-
-    return 200, {"riotId": f"{account.get('gameName')}#{account.get('tagLine')}", "matches": matches}
-
-
-def handle_timeline(query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
-    match_id = (query.get("matchId", [""])[0]).strip()
-    platform = (query.get("platform", ["VN2"])[0]).strip().upper()
-    api_key = (query.get("apiKey", [""])[0]).strip()
-
-    if not api_key or not match_id:
-        return 400, {"error": "Thieu matchId hoac apiKey."}
-
-    routing = get_routing_for_platform(platform)
-    raw_data = fetch_match_timeline(match_id, api_key, routing)
-
-    parsed_path = ROOT_DIR / "data" / "parsed_match.json"
+def run_extraction_job(job_id: str, video_path: Path, roi: str, speed: str = "1") -> None:
+    raw_out_path = ROOT_DIR / "data" / f"obs_raw_{job_id}.json"
     out_path = ROOT_DIR / "output" / "timeline_1fps.json"
-    parsed_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    parsed_path.write_text(json.dumps(raw_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    venv_python = ROOT_DIR / ".venv" / "Scripts" / "python.exe"
+    vision_script = ROOT_DIR / "tools" / "vision_extractor.py"
+    yolo_model = ROOT_DIR / "vision" / "models" / "minimap_best.pt"
 
-    exe_path = ROOT_DIR / "timeline_processor.exe"
-    if exe_path.exists():
-        proc = subprocess.run(
-            [str(exe_path), str(parsed_path), str(out_path)],
-            cwd=str(ROOT_DIR),
-            capture_output=True,
-            text=True,
+    if not (venv_python.exists() and vision_script.exists() and yolo_model.exists()):
+        update_job(
+            job_id,
+            status="error",
+            error="Thieu moi truong .venv, tools/vision_extractor.py hoac model vision/models/minimap_best.pt.",
         )
-        if proc.returncode != 0:
-            return 500, {"error": f"Loi timeline_processor.exe: {proc.stderr or proc.stdout}"}
-        return 200, json.loads(out_path.read_text(encoding="utf-8"))
+        video_path.unlink(missing_ok=True)
+        return
 
-    return 500, {"error": "Khong tim thay timeline_processor.exe."}
+    cmd = [
+        str(venv_python),
+        str(vision_script),
+        str(video_path),
+        str(out_path),
+        "--raw-out",
+        str(raw_out_path),
+        "--model",
+        str(yolo_model),
+    ]
 
+    if roi.strip():
+        cmd.extend(["--roi", roi.strip()])
+    if speed.strip():
+        cmd.extend(["--speed", speed.strip()])
 
-def handle_rofl_post(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    file_name = str(body.get("fileName", "")).strip()
-    api_key = str(body.get("apiKey", "")).strip()
-    platform = str(body.get("platform", "")).strip().upper()
+    try:
+        with EXTRACTOR_LOCK:
+            update_job(job_id, status="running", progress=0, message="Dang khoi tao bo giai ma video...")
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(ROOT_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
 
-    if not file_name:
-        return 400, {"error": "Thieu ten file .rofl."}
-    if not api_key:
-        return 400, {"error": "Vui long nhap Riot API Key o thanh phia tren."}
+            logs: list[str] = []
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    line_s = line.strip()
+                    if line_s:
+                        logs.append(line_s)
+                        m = PROGRESS_RE.search(line_s)
+                        if m:
+                            cur_s = int(m.group(1))
+                            tot_s = max(1, int(m.group(2)))
+                            pct = min(99, int(cur_s * 100 / tot_s))
+                            update_job(
+                                job_id,
+                                progress=pct,
+                                message=f"Dang xu ly video: {pct}% ({cur_s}/{tot_s}s)",
+                            )
 
-    match_id = normalize_match_id(file_name)
-    if "_" not in match_id:
-        return 400, {"error": f"Khong nhan dien duoc Match ID tu ten file '{file_name}' (can dang VN2-1658760764.rofl)."}
+            rc = proc.wait()
+            if rc != 0:
+                tail = "\n".join(logs[-5:]) if logs else f"Exit code {rc}"
+                update_job(job_id, status="error", error=f"Loi vision_extractor.py: {tail}")
+                return
 
-    routing = get_routing_for_platform(platform) if platform else detect_routing(match_id)
-    if "_" in match_id:
-        routing = detect_routing(match_id)
+            if not out_path.exists():
+                update_job(job_id, status="error", error="Khong tao duoc file timeline_1fps.json.")
+                return
 
-    raw_data = fetch_match_timeline(match_id, api_key, routing)
-
-    parsed_path = ROOT_DIR / "data" / "parsed_match.json"
-    out_path = ROOT_DIR / "output" / "timeline_1fps.json"
-    parsed_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    parsed_path.write_text(json.dumps(raw_data, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    exe_path = ROOT_DIR / "timeline_processor.exe"
-    if not exe_path.exists():
-        return 500, {"error": "Khong tim thay timeline_processor.exe."}
-
-    proc = subprocess.run(
-        [str(exe_path), str(parsed_path), str(out_path)],
-        cwd=str(ROOT_DIR),
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        return 500, {"error": f"Loi timeline_processor.exe: {proc.stderr or proc.stdout}"}
-
-    return 200, json.loads(out_path.read_text(encoding="utf-8"))
+            result = json.loads(out_path.read_text(encoding="utf-8"))
+            update_job(
+                job_id,
+                status="done",
+                progress=100,
+                message="Hoan tat!",
+                result=result,
+            )
+    except Exception as exc:
+        update_job(job_id, status="error", error=str(exc))
+    finally:
+        video_path.unlink(missing_ok=True)
+        raw_out_path.unlink(missing_ok=True)
 
 
 class AppHandler(SimpleHTTPRequestHandler):
@@ -200,35 +150,72 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
 
-        if parsed.path == "/api/matches":
-            try:
-                status, data = handle_matches(urllib.parse.parse_qs(parsed.query))
-            except Exception as exc:
-                status, data = 500, {"error": str(exc)}
-            self.send_json(status, data)
-            return
-
-        if parsed.path == "/api/timeline":
-            try:
-                status, data = handle_timeline(urllib.parse.parse_qs(parsed.query))
-            except Exception as exc:
-                status, data = 500, {"error": str(exc)}
-            self.send_json(status, data)
+        if parsed.path == "/api/job":
+            query = urllib.parse.parse_qs(parsed.query)
+            job_id = (query.get("id", [""])[0]).strip()
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                payload = dict(job) if job else None
+            if payload is None:
+                self.send_json(404, {"error": "Khong tim thay job."})
+                return
+            self.send_json(200, payload)
             return
 
         super().do_GET()
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/rofl":
+        if parsed.path == "/api/upload-video":
             try:
+                query = urllib.parse.parse_qs(parsed.query)
+                file_name = urllib.parse.unquote(
+                    self.headers.get("X-File-Name")
+                    or query.get("filename", ["replay.mp4"])[0]
+                )
+                roi = (query.get("roi", [""])[0]).strip()
+                speed = (query.get("speed", ["1"])[0]).strip()
                 length = int(self.headers.get("Content-Length", "0"))
-                raw_body = self.rfile.read(length).decode("utf-8")
-                body = json.loads(raw_body) if raw_body else {}
-                status, data = handle_rofl_post(body)
+                if length <= 0:
+                    self.send_json(400, {"error": "Thieu du lieu video (Content-Length = 0)."})
+                    return
+
+                job_id = uuid.uuid4().hex[:12]
+                uploads_dir = ROOT_DIR / "data" / "uploads"
+                uploads_dir.mkdir(parents=True, exist_ok=True)
+                video_path = uploads_dir / f"{job_id}_{sanitize_filename(file_name)}"
+
+                remaining = length
+                with video_path.open("wb") as f:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+
+                if remaining > 0:
+                    video_path.unlink(missing_ok=True)
+                    self.send_json(400, {"error": "Upload bi ngat giua chung."})
+                    return
+
+                with JOBS_LOCK:
+                    JOBS[job_id] = {
+                        "jobId": job_id,
+                        "status": "queued",
+                        "progress": 0,
+                        "message": "Da nhan video, dang cho xu ly...",
+                    }
+
+                t = threading.Thread(
+                    target=run_extraction_job,
+                    args=(job_id, video_path, roi, speed),
+                    daemon=True,
+                )
+                t.start()
+                self.send_json(202, {"jobId": job_id})
             except Exception as exc:
-                status, data = 500, {"error": str(exc)}
-            self.send_json(status, data)
+                self.send_json(500, {"error": str(exc)})
             return
 
         self.send_json(404, {"error": "Not found"})
