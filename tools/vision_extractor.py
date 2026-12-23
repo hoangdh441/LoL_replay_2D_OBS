@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -26,10 +27,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-import torch
 from scipy.optimize import linear_sum_assignment
-from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
-from ultralytics import YOLO
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR / "tools") not in sys.path:
@@ -37,6 +35,8 @@ if str(ROOT_DIR / "tools") not in sys.path:
 from clock_ocr import SpectatorClockOCR  # noqa: E402
 
 DEFAULT_MODEL = ROOT_DIR / "vision" / "models" / "minimap_best.pt"
+DEFAULT_ONNX_YOLO = ROOT_DIR / "vision" / "models" / "minimap_best.onnx"
+DEFAULT_ONNX_EMB = ROOT_DIR / "vision" / "models" / "mobilenet_v3_small.onnx"
 
 
 def get_standard_minimap_roi(frame: np.ndarray) -> tuple[int, int, int]:
@@ -107,34 +107,182 @@ def extract_color_feature(bgr_patch: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return rgb_vec, hist.astype(np.float32)
 
 
-class DeepEmbedder:
-    """Lightweight MobileNetV3-Small feature extractor for champion Re-ID."""
+class OnnxYoloDetector:
+    """Lightweight Pure-ONNX YOLOv8n detector (no PyTorch/Ultralytics needed — ideal for Surface Pro 5)."""
 
-    def __init__(self, device: str | int) -> None:
-        self.device = torch.device(f"cuda:{device}" if isinstance(device, int) else device)
-        self.model = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.DEFAULT).to(self.device).eval()
-        self.mean = torch.tensor([0.485, 0.456, 0.406], device=self.device).view(1, 3, 1, 1)
-        self.std = torch.tensor([0.229, 0.224, 0.225], device=self.device).view(1, 3, 1, 1)
+    def __init__(self, onnx_path: Path) -> None:
+        import onnxruntime as ort
 
-    @torch.no_grad()
-    def embed_batch(self, patches_bgr: list[np.ndarray], batch_size: int = 128) -> np.ndarray:
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = min(4, max(1, os.cpu_count() or 2))
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.sess = ort.InferenceSession(str(onnx_path), sess_opts, providers=["CPUExecutionProvider"])
+        self.input_name = self.sess.get_inputs()[0].name
+
+    def predict(
+        self,
+        img_512_bgr: np.ndarray,
+        conf_thr: float = 0.38,
+        iou_thr: float = 0.45,
+    ) -> list[tuple[int, float, int, int, int, int]]:
+        """Return list of (cls, conf, x1, y1, x2, y2) with class-agnostic NMS."""
+        rgb = cv2.cvtColor(img_512_bgr, cv2.COLOR_BGR2RGB)
+        blob = (rgb.transpose(2, 0, 1).astype(np.float32) * (1.0 / 255.0))[None, ...]
+        raw = self.sess.run(None, {self.input_name: blob})[0][0]  # (6, 5376)
+        preds = raw.T  # (5376, 6): cx, cy, w, h, p0, p1
+
+        scores = preds[:, 4:]
+        cls_ids = np.argmax(scores, axis=1)
+        confs = scores[np.arange(len(preds)), cls_ids]
+        keep = confs >= conf_thr
+        if not np.any(keep):
+            return []
+
+        preds = preds[keep]
+        cls_ids = cls_ids[keep]
+        confs = confs[keep]
+
+        cx, cy, bw, bh = preds[:, 0], preds[:, 1], preds[:, 2], preds[:, 3]
+        x1 = np.clip(cx - bw * 0.5, 0, 512)
+        y1 = np.clip(cy - bh * 0.5, 0, 512)
+        boxes_xywh = np.stack([x1, y1, bw, bh], axis=1).tolist()
+
+        # Class-agnostic NMS across both classes
+        idxs = cv2.dnn.NMSBoxes(boxes_xywh, confs.tolist(), conf_thr, iou_thr)
+        if len(idxs) == 0:
+            return []
+
+        out: list[tuple[int, float, int, int, int, int]] = []
+        for idx in np.array(idxs).reshape(-1):
+            bx1 = int(round(x1[idx]))
+            by1 = int(round(y1[idx]))
+            bx2 = int(round(min(512.0, x1[idx] + bw[idx])))
+            by2 = int(round(min(512.0, y1[idx] + bh[idx])))
+            out.append((int(cls_ids[idx]), float(confs[idx]), bx1, by1, bx2, by2))
+        return out
+
+
+class TorchYoloDetector:
+    """GPU-accelerated Ultralytics YOLOv8n detector (used when CUDA is available)."""
+
+    def __init__(self, pt_path: Path, device: int | str) -> None:
+        from ultralytics import YOLO
+
+        self.model = YOLO(str(pt_path))
+        self.device = device
+
+    def predict(
+        self,
+        img_512_bgr: np.ndarray,
+        conf_thr: float = 0.38,
+        iou_thr: float = 0.45,
+    ) -> list[tuple[int, float, int, int, int, int]]:
+        res = self.model.predict(
+            img_512_bgr,
+            imgsz=512,
+            conf=conf_thr,
+            iou=iou_thr,
+            agnostic_nms=True,
+            device=self.device,
+            verbose=False,
+        )[0]
+        out: list[tuple[int, float, int, int, int, int]] = []
+        for box in res.boxes:
+            cls = int(box.cls[0])
+            conf = float(box.conf[0])
+            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+            out.append((cls, conf, x1, y1, x2, y2))
+        return out
+
+
+class OnnxDeepEmbedder:
+    """Lightweight Pure-ONNX MobileNetV3-Small feature extractor (no PyTorch needed)."""
+
+    def __init__(self, onnx_path: Path) -> None:
+        import onnxruntime as ort
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = min(4, max(1, os.cpu_count() or 2))
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.sess = ort.InferenceSession(str(onnx_path), sess_opts, providers=["CPUExecutionProvider"])
+        self.input_name = self.sess.get_inputs()[0].name
+
+    def embed_batch(self, patches_bgr: list[np.ndarray], batch_size: int = 32) -> np.ndarray:
         if not patches_bgr:
             return np.zeros((0, 576), dtype=np.float32)
         outs: list[np.ndarray] = []
         for start in range(0, len(patches_bgr), batch_size):
             batch = patches_bgr[start : start + batch_size]
-            arr = np.empty((len(batch), 64, 64, 3), dtype=np.uint8)
+            arr = np.empty((len(batch), 3, 64, 64), dtype=np.float32)
             for i, p in enumerate(batch):
                 im64 = cv2.resize(p, (64, 64), interpolation=cv2.INTER_AREA)
                 rgb = cv2.cvtColor(im64, cv2.COLOR_BGR2RGB)
                 rgb[~CIRC_MASK_64_NO_LVL] = 0
-                arr[i] = rgb
-            tensor = torch.from_numpy(arr).to(self.device, non_blocking=True).permute(0, 3, 1, 2).float() / 255.0
-            tensor = (tensor - self.mean) / self.std
-            feats = self.model.avgpool(self.model.features(tensor)).flatten(1)
-            feats = torch.nn.functional.normalize(feats, p=2, dim=1)
-            outs.append(feats.cpu().numpy().astype(np.float32))
+                arr[i] = rgb.transpose(2, 0, 1).astype(np.float32) * (1.0 / 255.0)
+            feats = self.sess.run(None, {self.input_name: arr})[0]
+            outs.append(feats.astype(np.float32))
         return np.concatenate(outs, axis=0)
+
+
+class DeepEmbedder:
+    """GPU PyTorch MobileNetV3-Small feature extractor for champion Re-ID."""
+
+    def __init__(self, device: str | int) -> None:
+        import torch
+        from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+
+        self.torch = torch
+        self.device = torch.device(f"cuda:{device}" if isinstance(device, int) else device)
+        self.model = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.DEFAULT).to(self.device).eval()
+        self.mean = torch.tensor([0.485, 0.456, 0.406], device=self.device).view(1, 3, 1, 1)
+        self.std = torch.tensor([0.229, 0.224, 0.225], device=self.device).view(1, 3, 1, 1)
+
+    def embed_batch(self, patches_bgr: list[np.ndarray], batch_size: int = 128) -> np.ndarray:
+        if not patches_bgr:
+            return np.zeros((0, 576), dtype=np.float32)
+        torch = self.torch
+        outs: list[np.ndarray] = []
+        with torch.no_grad():
+            for start in range(0, len(patches_bgr), batch_size):
+                batch = patches_bgr[start : start + batch_size]
+                arr = np.empty((len(batch), 64, 64, 3), dtype=np.uint8)
+                for i, p in enumerate(batch):
+                    im64 = cv2.resize(p, (64, 64), interpolation=cv2.INTER_AREA)
+                    rgb = cv2.cvtColor(im64, cv2.COLOR_BGR2RGB)
+                    rgb[~CIRC_MASK_64_NO_LVL] = 0
+                    arr[i] = rgb
+                tensor = torch.from_numpy(arr).to(self.device, non_blocking=True).permute(0, 3, 1, 2).float() / 255.0
+                tensor = (tensor - self.mean) / self.std
+                feats = self.model.avgpool(self.model.features(tensor)).flatten(1)
+                feats = torch.nn.functional.normalize(feats, p=2, dim=1)
+                outs.append(feats.cpu().numpy().astype(np.float32))
+        return np.concatenate(outs, axis=0)
+
+
+def create_vision_backends(model_path: Path, backend: str = "auto") -> tuple[Any, Any, str]:
+    """Select GPU PyTorch when available, otherwise lightweight Pure-ONNX CPU runtime."""
+    use_onnx = False
+    if backend == "onnx":
+        use_onnx = True
+    elif backend == "auto":
+        cuda_ok = False
+        try:
+            import torch
+            cuda_ok = bool(torch.cuda.is_available())
+        except Exception:
+            cuda_ok = False
+        if not cuda_ok and DEFAULT_ONNX_YOLO.exists() and DEFAULT_ONNX_EMB.exists():
+            use_onnx = True
+
+    if use_onnx:
+        yolo_onnx = model_path if model_path.suffix.lower() == ".onnx" else DEFAULT_ONNX_YOLO
+        if not yolo_onnx.exists() or not DEFAULT_ONNX_EMB.exists():
+            raise RuntimeError("Thieu file ONNX (vision/models/minimap_best.onnx hoac mobilenet_v3_small.onnx).")
+        return OnnxYoloDetector(yolo_onnx), OnnxDeepEmbedder(DEFAULT_ONNX_EMB), "onnx-cpu"
+
+    import torch
+    device: int | str = 0 if torch.cuda.is_available() else "cpu"
+    return TorchYoloDetector(model_path, device), DeepEmbedder(device), f"torch-{device}"
 
 
 @dataclass
@@ -411,6 +559,74 @@ def remove_teleport_spikes(
     return cleaned
 
 
+def build_1fps_timeline_python(raw_data: dict[str, Any]) -> dict[str, Any]:
+    """Pure-Python equivalent of TimelineProcessor.cpp (used when timeline_processor.exe is absent)."""
+    duration = max(0, int(raw_data.get("matchDuration", 0)))
+    participants = raw_data.get("participants", [])
+    teams = {p["id"]: int(p.get("team", 100 if p["id"] <= 5 else 200)) for p in participants}
+
+    movs_by_p: dict[int, list[tuple[float, float, float]]] = {i: [] for i in range(1, 11)}
+    for m in raw_data.get("movements", []):
+        pid = int(m.get("id", 0))
+        if 1 <= pid <= 10:
+            movs_by_p[pid].append((float(m["time"]), float(m["x"]), float(m["z"])))
+    for pid in movs_by_p:
+        movs_by_p[pid].sort(key=lambda t: t[0])
+
+    deaths_by_p: dict[int, list[dict[str, float]]] = {i: [] for i in range(1, 11)}
+    for d in raw_data.get("deaths", []):
+        pid = int(d.get("id", 0))
+        if 1 <= pid <= 10:
+            deaths_by_p[pid].append(d)
+
+    def interp(pid: int, target_sec: float) -> tuple[float, float]:
+        fountain = (400.0, 400.0) if teams.get(pid, 100 if pid <= 5 else 200) == 100 else (14300.0, 14300.0)
+        for d in deaths_by_p[pid]:
+            if d["deathTime"] <= target_sec < d["respawnTime"]:
+                return d["x"], d["z"]
+        movs = movs_by_p[pid]
+        if not movs:
+            return fountain
+        # Binary search
+        lo, hi = 0, len(movs)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if movs[mid][0] < target_sec:
+                lo = mid + 1
+            else:
+                hi = mid
+        if lo == 0:
+            return movs[0][1], movs[0][2]
+        if lo == len(movs):
+            return movs[-1][1], movs[-1][2]
+        prev_t, prev_x, prev_z = movs[lo - 1]
+        next_t, next_x, next_z = movs[lo]
+        start_x, start_z, start_t = prev_x, prev_z, prev_t
+        for d in deaths_by_p[pid]:
+            if prev_t < d["respawnTime"] <= target_sec and d["respawnTime"] < next_t:
+                start_x, start_z, start_t = fountain[0], fountain[1], d["respawnTime"]
+        dt = next_t - start_t
+        alpha = (target_sec - start_t) / dt if dt > 1e-4 else 0.0
+        return start_x + (next_x - start_x) * alpha, start_z + (next_z - start_z) * alpha
+
+    frames = []
+    for sec in range(duration + 1):
+        players = []
+        for pid in range(1, 11):
+            px, pz = interp(pid, float(sec))
+            players.append({"id": pid, "x": round(px, 2), "z": round(pz, 2)})
+        frames.append({"second": sec, "players": players})
+
+    return {
+        "matchDuration": duration,
+        "startClockSec": int(raw_data.get("startClockSec", 0)),
+        "fps": 1,
+        "mapBounds": {"min": 0.0, "max": 14820.0},
+        "participants": participants,
+        "frames": frames,
+    }
+
+
 def smooth_player_movements(pts: list[tuple[int, float, float]]) -> list[tuple[int, float, float]]:
     """Gentle 3-frame weighted moving average (0.25, 0.50, 0.25) on continuous segments."""
     if len(pts) < 3:
@@ -452,6 +668,7 @@ def process_video(
     replay_speed: float = 1.0,
     manual_roi: tuple[int, int, int] | None = None,
     debug_video_path: Path | None = None,
+    backend: str = "auto",
 ) -> dict[str, Any]:
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -470,9 +687,8 @@ def process_video(
         flush=True,
     )
 
-    device: int | str = 0 if torch.cuda.is_available() else "cpu"
-    yolo = YOLO(str(model_path))
-    embedder = DeepEmbedder(device)
+    yolo, embedder, active_backend = create_vision_backends(model_path, backend)
+    print(f"[Backend] {active_backend}", flush=True)
     clock_ocr = SpectatorClockOCR()
 
     roi: tuple[int, int, int] | None = manual_roi
@@ -585,15 +801,10 @@ def process_video(
         if debug_video_path is not None:
             debug_frames[sec] = inp
 
-        res = yolo.predict(
-            inp, imgsz=512, conf=0.38, iou=0.45, agnostic_nms=True, device=device, verbose=False
-        )[0]
+        boxes = yolo.predict(inp, conf_thr=0.38, iou_thr=0.45)
         frame_obs: list[DetObs] = []
 
-        for box in res.boxes:
-            cls = int(box.cls[0])
-            conf = float(box.conf[0])
-            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+        for cls, conf, x1, y1, x2, y2 in boxes:
             bw, bh = x2 - x1, y2 - y1
             if bw < 10 or bh < 10:
                 continue
@@ -648,6 +859,7 @@ def process_video(
         for o, emb in zip(all_obs, obs_deep):
             o.deep_emb = emb
             o.rgb_vec, o.hsv_hist = extract_color_feature(o.patch_bgr)
+            o.patch_bgr = np.empty(0, dtype=np.uint8)  # Free patch memory early (important on 8GB RAM)
 
             # Hard fountain laser-zone ownership (enemy champions cannot stand in enemy fountain)
             if o.wx < 1400.0 and o.wz < 1400.0:
@@ -822,7 +1034,10 @@ def process_video(
         out_1fps_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
         return result
 
-    raise RuntimeError("Khong tim thay timeline_processor.exe.")
+    # Fallback when timeline_processor.exe is not compiled (e.g., Surface Pro 5 without g++)
+    result = build_1fps_timeline_python(raw_data)
+    out_1fps_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    return result
 
 
 def main() -> int:
@@ -833,6 +1048,7 @@ def main() -> int:
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument("--speed", type=float, default=1.0, help="Replay speed (1, 2, 4, 8)")
     parser.add_argument("--roi", type=str, default="", help="Manual ROI x,y,size")
+    parser.add_argument("--backend", type=str, default="auto", choices=["auto", "onnx", "torch"])
     parser.add_argument("--debug-video", type=Path, default=None, help="Optional debug mp4 output")
     args = parser.parse_args()
 
@@ -844,6 +1060,7 @@ def main() -> int:
         replay_speed=args.speed,
         manual_roi=parse_roi(args.roi),
         debug_video_path=args.debug_video,
+        backend=args.backend,
     )
     print(f"Da xuat timeline 1 FPS ra: {args.output}", flush=True)
     return 0

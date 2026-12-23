@@ -28,25 +28,27 @@ git clone https://github.com/hoangdh441/LoL_replay_2D_OBS.git
 cd LoL_replay_2D_OBS
 ```
 
-### Bước 2: Biên dịch bộ nội suy C++17 (`timeline_processor.exe`) & Launcher
-```powershell
-g++ -std=c++17 -O2 -static -Iinclude src/main.cpp src/TimelineProcessor.cpp -o timeline_processor.exe
-g++ -std=c++17 -O2 -static src/launcher.cpp -o LoL_Replay_2D.exe
-```
+### Bước 2: Cài đặt thư viện Python
 
-### Bước 3: Tạo môi trường ảo `.venv` và cài thư viện Python
+#### Phương án A: Máy cấu hình yếu / không có GPU NVIDIA (Surface Pro 5, Laptop văn phòng — ~120 MB, KHÔNG cần cài `g++` hay PyTorch!)
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-lite.txt
+```
+*(Hệ thống tự động dùng `vision/models/minimap_best.onnx` + `mobilenet_v3_small.onnx` qua `onnxruntime` CPU và tự dùng bộ nội suy Python nếu chưa biên dịch `timeline_processor.exe`).*
 
-# Nếu máy CÓ GPU NVIDIA (CUDA):
+#### Phương án B: Máy có GPU NVIDIA (RTX/GTX — tốc độ tối đa)
+```powershell
+# (Tùy chọn) Biên dịch bộ nội suy C++17 & Launcher 1-click
+g++ -std=c++17 -O2 -static -Iinclude src/main.cpp src/TimelineProcessor.cpp -o timeline_processor.exe
+g++ -std=c++17 -O2 -static src/launcher.cpp -o LoL_Replay_2D.exe
+
+# Tạo môi trường ảo và cài PyTorch CUDA
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-# Nếu máy CHỈ CÓ CPU:
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
-*(Model `vision/models/minimap_best.pt` đã có sẵn trong repo, không cần train lại. Lần chạy đầu tiên cần có mạng để `torchvision` tải 1 lần trọng số `mobilenet_v3_small` ~10 MB).*
 
 ### Bước 4: Khởi động ứng dụng
 ```powershell

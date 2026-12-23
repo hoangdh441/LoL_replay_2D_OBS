@@ -1,0 +1,6 @@
+# Lightweight CPU-only dependencies for Surface Pro 5 / low-spec laptops (~120 MB total)
+# No PyTorch, Torchvision, or Ultralytics required!
+onnxruntime
+opencv-python-headless
+scipy
+numpy

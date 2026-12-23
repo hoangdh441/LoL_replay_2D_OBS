@@ -49,13 +49,15 @@ def run_extraction_job(job_id: str, video_path: Path, roi: str, speed: str = "1"
 
     venv_python = ROOT_DIR / ".venv" / "Scripts" / "python.exe"
     vision_script = ROOT_DIR / "tools" / "vision_extractor.py"
-    yolo_model = ROOT_DIR / "vision" / "models" / "minimap_best.pt"
+    yolo_pt = ROOT_DIR / "vision" / "models" / "minimap_best.pt"
+    yolo_onnx = ROOT_DIR / "vision" / "models" / "minimap_best.onnx"
+    model_file = yolo_pt if yolo_pt.exists() else yolo_onnx
 
-    if not (venv_python.exists() and vision_script.exists() and yolo_model.exists()):
+    if not (venv_python.exists() and vision_script.exists() and model_file.exists()):
         update_job(
             job_id,
             status="error",
-            error="Thieu moi truong .venv, tools/vision_extractor.py hoac model vision/models/minimap_best.pt.",
+            error="Thieu moi truong .venv, tools/vision_extractor.py hoac model trong vision/models/.",
         )
         video_path.unlink(missing_ok=True)
         return
@@ -68,7 +70,7 @@ def run_extraction_job(job_id: str, video_path: Path, roi: str, speed: str = "1"
         "--raw-out",
         str(raw_out_path),
         "--model",
-        str(yolo_model),
+        str(model_file),
     ]
 
     if roi.strip():
